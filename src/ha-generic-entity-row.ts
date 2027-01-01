@@ -11,21 +11,45 @@ import { createActionHandler, createHandleAction } from "./helpers-actions";
 import { computeEntityName } from "./helpers";
 
 /** Each row's paper-buttons-row, reused across renders since provideHass can't be undone */
-const paperButtonsCache = new WeakMap<object, { pbConfig: any, paperButtons: HTMLElement }>();
+const paperButtonsCache = new WeakMap<object, { pbConfig: any, paperButtons: HTMLElement, unsubscribe?: () => void }>();
+
+/* Since Home Assistant 2027.1, provideHass no longer sets a new hass when an entity state changes.
+ * The new states come from the frontend's "states" context instead. Older versions don't answer
+ * this request and keep setting a new hass through provideHass. */
+function followStates(host: ReactiveElement, paperButtons: any) {
+  const entry: { unsubscribe?: () => void } = {};
+  const request: any = new Event("context-request", { bubbles: true, composed: true });
+  request.context = "states";
+  request.contextTarget = host;
+  request.subscribe = true;
+  request.callback = (states: any, unsubscribe?: () => void) => {
+    entry.unsubscribe = unsubscribe;
+    // Skip states the current hass already holds, as on older versions where provideHass set it.
+    const hass = paperButtons.hass;
+    const current = hass && Object.getOwnPropertyDescriptor(hass, "states");
+    if (!states || !current || current.value === states) return;
+    paperButtons.hass = { ...hass, states };
+  };
+  host.dispatchEvent(request);
+  return () => entry.unsubscribe?.();
+}
 
 function createPaperButtons(host: ReactiveElement, pbConfig: any, position: string) {
   if (!pbConfig || pbConfig.position != position) return '';
   const cached = paperButtonsCache.get(host);
   if (cached && cached.pbConfig === pbConfig) return cached.paperButtons;
+  cached?.unsubscribe?.();
 
   const paperButtons = createEntityRow({
     type: "custom:paper-buttons-row",
     ...pbConfig
   });
   provideHass(paperButtons);
-  paperButtonsCache.set(host, { pbConfig, paperButtons });
+  const unsubscribe = followStates(host, paperButtons);
+  paperButtonsCache.set(host, { pbConfig, paperButtons, unsubscribe });
   // If paper-buttons-row hasn't loaded yet, this is a placeholder. Replace it once loaded.
   if (!customElements.get("paper-buttons-row")) customElements.whenDefined("paper-buttons-row").then(() => {
+    unsubscribe();
     paperButtonsCache.delete(host);
     host.requestUpdate();
   });
